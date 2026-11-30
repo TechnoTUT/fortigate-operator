@@ -49,6 +49,8 @@ type FirewallPolicySpec struct {
 	// +kubebuilder:default=enable
 	Status string `json:"status,omitempty"`
 
+	// Traffic log. On a deny policy utm means disable, because FortiOS stores it that way;
+	// use all to log denied traffic.
 	// +optional
 	// +kubebuilder:validation:Enum=all;utm;disable
 	// +kubebuilder:default=utm

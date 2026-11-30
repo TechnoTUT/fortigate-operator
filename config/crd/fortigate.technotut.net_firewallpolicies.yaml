@@ -97,6 +97,9 @@ spec:
                 type: array
               logtraffic:
                 default: utm
+                description: |-
+                  Traffic log. On a deny policy utm means disable, because FortiOS stores it that way;
+                  use all to log denied traffic.
                 enum:
                 - all
                 - utm

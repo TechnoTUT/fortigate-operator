@@ -65,17 +65,24 @@ func policyFields(p *v1alpha1.FirewallPolicy) fortigate.Object {
 		}
 		return v
 	}
+	action := def(s.Action, "accept")
+	logtraffic := def(s.LogTraffic, "utm")
+	if action == "deny" && logtraffic == "utm" {
+		// A deny policy has no UTM inspection to log, and FortiOS stores disable instead of utm.
+		// utm is the default, so it also stands for "not set".
+		logtraffic = "disable"
+	}
 	return fortigate.Object{
 		"srcintf":    nameList(s.SrcIntf),
 		"dstintf":    nameList(s.DstIntf),
 		"srcaddr":    nameList(s.SrcAddr),
 		"dstaddr":    nameList(s.DstAddr),
 		"service":    nameList(s.Service),
-		"action":     def(s.Action, "accept"),
+		"action":     action,
 		"schedule":   def(s.Schedule, "always"),
 		"nat":        def(s.NAT, "disable"),
 		"status":     def(s.Status, "enable"),
-		"logtraffic": def(s.LogTraffic, "utm"),
+		"logtraffic": logtraffic,
 		"comments":   withMarker(p, s.Comments),
 	}
 }
