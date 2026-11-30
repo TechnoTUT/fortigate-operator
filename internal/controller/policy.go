@@ -3,16 +3,23 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/TechnoTUT/fortigate-operator/api/v1alpha1"
 	"github.com/TechnoTUT/fortigate-operator/internal/fortigate"
@@ -42,6 +49,8 @@ func NewPolicyReconciler(c client.Client, o Options) *PolicyReconciler {
 func (r *PolicyReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.FirewallPolicy{}, builder.WithPredicates(specChanged())).
+		Watches(&v1alpha1.FirewallAddress{}, handler.EnqueueRequestsFromMapFunc(r.policiesFor), builder.WithPredicates(becameReady())).
+		Watches(&v1alpha1.FirewallService{}, handler.EnqueueRequestsFromMapFunc(r.policiesFor), builder.WithPredicates(becameReady())).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Named("firewallpolicy").
 		Complete(r)
@@ -146,6 +155,26 @@ func (r *PolicyReconciler) sync(ctx context.Context, p *v1alpha1.FirewallPolicy,
 		return ctrl.Result{}, err
 	}
 
+	// A missing reference is expected while an application is being deployed, and the watches
+	// reconcile the policy when it becomes ready. The short requeue covers objects that are not
+	// managed here.
+	writeFailed := func(err error) (ctrl.Result, error) {
+		if !fortigate.IsReferenceMissing(err) {
+			return fail(err)
+		}
+		waiting, listErr := r.notReady(ctx, p)
+		if listErr != nil {
+			return fail(listErr)
+		}
+		reason, msg := v1alpha1.ReasonNotFound, "an address, service, interface or schedule the policy refers to does not exist on the FortiGate: "+err.Error()
+		if len(waiting) > 0 {
+			reason, msg = v1alpha1.ReasonNotReady, "waiting for "+strings.Join(waiting, ", ")
+		}
+		ready(metav1.ConditionFalse, reason, msg)
+		logger.Info("a reference is missing on the FortiGate", "name", name, "reason", reason, "message", msg)
+		return ctrl.Result{RequeueAfter: min(time.Minute, r.Resync)}, nil
+	}
+
 	if len(name) > policyMaxNameLen {
 		ready(metav1.ConditionFalse, v1alpha1.ReasonInvalid, fmt.Sprintf("name %q is longer than %d characters", name, policyMaxNameLen))
 		return ctrl.Result{}, nil
@@ -181,7 +210,7 @@ func (r *PolicyReconciler) sync(ctx context.Context, p *v1alpha1.FirewallPolicy,
 		}
 		mkey, err := r.FortiGate.Create(ctx, policyPath, body)
 		if err != nil {
-			return fail(err)
+			return writeFailed(err)
 		}
 		logger.Info("created", "path", policyPath, "name", name, "policyid", mkey)
 		actions = append(actions, "created")
@@ -202,7 +231,7 @@ func (r *PolicyReconciler) sync(ctx context.Context, p *v1alpha1.FirewallPolicy,
 				body[k] = want[k]
 			}
 			if err := r.FortiGate.Update(ctx, policyPath, strconv.Itoa(cur.id), body); err != nil {
-				return fail(err)
+				return writeFailed(err)
 			}
 			logger.Info("updated", "path", policyPath, "name", name, "policyid", cur.id, "fields", changed)
 			actions = append(actions, "updated")
@@ -263,6 +292,88 @@ func (r *PolicyReconciler) sync(ctx context.Context, p *v1alpha1.FirewallPolicy,
 	}
 	ready(metav1.ConditionTrue, v1alpha1.ReasonSynced, "the FortiGate policy matches the spec")
 	return ctrl.Result{}, nil
+}
+
+// notReady returns the FirewallAddresses and FirewallServices that the policy refers to by their
+// FortiGate name and that are not ready.
+func (r *PolicyReconciler) notReady(ctx context.Context, p *v1alpha1.FirewallPolicy) ([]string, error) {
+	var out []string
+	add := func(kind string, o client.Object, name string, refs []string, conds []metav1.Condition) {
+		if slices.Contains(refs, name) && !meta.IsStatusConditionTrue(conds, v1alpha1.ConditionReady) {
+			out = append(out, fmt.Sprintf("%s %s/%s", kind, o.GetNamespace(), o.GetName()))
+		}
+	}
+	var addrs v1alpha1.FirewallAddressList
+	if err := r.Client.List(ctx, &addrs); err != nil {
+		return nil, err
+	}
+	for i := range addrs.Items {
+		a := &addrs.Items[i]
+		add("FirewallAddress", a, fortiName(a, a.Spec.CommonSpec), slices.Concat(p.Spec.SrcAddr, p.Spec.DstAddr), a.Status.Conditions)
+	}
+	var svcs v1alpha1.FirewallServiceList
+	if err := r.Client.List(ctx, &svcs); err != nil {
+		return nil, err
+	}
+	for i := range svcs.Items {
+		s := &svcs.Items[i]
+		add("FirewallService", s, fortiName(s, s.Spec.CommonSpec), p.Spec.Service, s.Status.Conditions)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// policiesFor maps a FirewallAddress or FirewallService to the policies that refer to it.
+// References are FortiGate names, so a policy in another namespace may refer to it too.
+func (r *PolicyReconciler) policiesFor(ctx context.Context, obj client.Object) []reconcile.Request {
+	var refers func(*v1alpha1.FirewallPolicy) bool
+	switch o := obj.(type) {
+	case *v1alpha1.FirewallAddress:
+		name := fortiName(o, o.Spec.CommonSpec)
+		refers = func(p *v1alpha1.FirewallPolicy) bool {
+			return slices.Contains(p.Spec.SrcAddr, name) || slices.Contains(p.Spec.DstAddr, name)
+		}
+	case *v1alpha1.FirewallService:
+		name := fortiName(o, o.Spec.CommonSpec)
+		refers = func(p *v1alpha1.FirewallPolicy) bool { return slices.Contains(p.Spec.Service, name) }
+	default:
+		return nil
+	}
+	var list v1alpha1.FirewallPolicyList
+	if err := r.Client.List(ctx, &list); err != nil {
+		log.FromContext(ctx).Error(err, "cannot list FirewallPolicies", "object", client.ObjectKeyFromObject(obj))
+		return nil
+	}
+	var out []reconcile.Request
+	for i := range list.Items {
+		if refers(&list.Items[i]) {
+			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+	}
+	return out
+}
+
+// becameReady lets through a FirewallAddress or FirewallService whose Ready condition turned true.
+// At startup every policy is reconciled anyway.
+func becameReady() predicate.Predicate {
+	isReady := func(o client.Object) bool {
+		var conds []metav1.Condition
+		switch t := o.(type) {
+		case *v1alpha1.FirewallAddress:
+			conds = t.Status.Conditions
+		case *v1alpha1.FirewallService:
+			conds = t.Status.Conditions
+		}
+		return meta.IsStatusConditionTrue(conds, v1alpha1.ConditionReady)
+	}
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return e.ObjectOld != nil && e.ObjectNew != nil && !isReady(e.ObjectOld) && isReady(e.ObjectNew)
+		},
+	}
 }
 
 func (r *PolicyReconciler) finalize(ctx context.Context, p *v1alpha1.FirewallPolicy, name string) error {

@@ -19,6 +19,23 @@ type fakeFG struct {
 	tables map[string][]fortigate.Object
 	nextID int
 	writes []string
+	// refs, when set, makes policy writes fail unless every address they name is listed.
+	refs map[string]bool
+}
+
+func (f *fakeFG) checkRefs(method, path string, body fortigate.Object) error {
+	if f.refs == nil || path != policyPath {
+		return nil
+	}
+	for _, k := range []string{"srcaddr", "dstaddr"} {
+		names, _ := namesOf(body[k])
+		for _, n := range names {
+			if !f.refs[n] {
+				return &fortigate.APIError{Method: method, Path: path, StatusCode: http.StatusInternalServerError, Code: -3}
+			}
+		}
+	}
+	return nil
 }
 
 func newFakeFG() *fakeFG { return &fakeFG{tables: map[string][]fortigate.Object{}, nextID: 1} }
@@ -108,6 +125,9 @@ func (f *fakeFG) Create(_ context.Context, path string, body fortigate.Object) (
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	o := roundTrip(body)
+	if err := f.checkRefs("POST", path, o); err != nil {
+		return "", err
+	}
 	var mkey string
 	if path == policyPath {
 		for _, e := range f.tables[path] {
@@ -135,6 +155,9 @@ func (f *fakeFG) Update(_ context.Context, path, mkey string, body fortigate.Obj
 	i := f.index(path, mkey)
 	if i < 0 {
 		return notFound(path, mkey)
+	}
+	if err := f.checkRefs("PUT", path, roundTrip(body)); err != nil {
+		return err
 	}
 	for k, v := range roundTrip(body) {
 		f.tables[path][i][k] = v

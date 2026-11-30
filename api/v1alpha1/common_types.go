@@ -20,12 +20,14 @@ const (
 	// ConditionReady is true when the FortiGate object matches the spec.
 	ConditionReady = "Ready"
 
-	ReasonSynced     = "Synced"
-	ReasonDryRun     = "DryRun"
-	ReasonConflict   = "Conflict"
-	ReasonAPIError   = "FortiGateError"
-	ReasonInvalid    = "InvalidSpec"
-	ReasonNotFound   = "ReferenceNotFound"
+	ReasonSynced   = "Synced"
+	ReasonDryRun   = "DryRun"
+	ReasonConflict = "Conflict"
+	ReasonAPIError = "FortiGateError"
+	ReasonInvalid  = "InvalidSpec"
+	ReasonNotFound = "ReferenceNotFound"
+	// ReasonNotReady means a FirewallAddress or FirewallService the policy refers to is not on the FortiGate yet.
+	ReasonNotReady   = "ReferenceNotReady"
 	ReasonDeleteFail = "DeleteFailed"
 	// ReasonNotConverged means the FortiGate stored values different from those written.
 	ReasonNotConverged = "NotConverged"
