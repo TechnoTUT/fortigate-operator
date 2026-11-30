@@ -406,6 +406,74 @@ func TestPolicyConflictBetweenNamespaces(t *testing.T) {
 	}
 }
 
+func getPolicy(t *testing.T, c client.Client, ns, name string) *v1alpha1.FirewallPolicy {
+	t.Helper()
+	var p v1alpha1.FirewallPolicy
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: name}, &p); err != nil {
+		t.Fatal(err)
+	}
+	return &p
+}
+
+func TestPolicyRenamedOnFortiGate(t *testing.T) {
+	fg := newFakeFG()
+	c := newClient(t, policy("cam1", "al-x"))
+	r := NewPolicyReconciler(c, opts(fg))
+	reconcileOnce(t, r, "cam1", "al-x")
+	_ = fg.Update(context.Background(), policyPath, "1", fortigate.Object{"name": "renamed"})
+
+	// Dry run: nothing is written.
+	fg.takeWrites()
+	dry := opts(fg)
+	dry.DryRun = true
+	reconcileOnce(t, NewPolicyReconciler(c, dry), "cam1", "al-x")
+	if w := fg.takeWrites(); len(w) != 0 {
+		t.Errorf("dry run wrote: %v", w)
+	}
+
+	reconcileOnce(t, r, "cam1", "al-x")
+	if got := fg.names(policyPath); !slices.Equal(got, []string{"al-x"}) {
+		t.Errorf("policies = %v", got)
+	}
+	p := getPolicy(t, c, "cam1", "al-x")
+	if cond := readyOf(t, p.Status.Conditions); cond.Status != metav1.ConditionTrue || p.Status.PolicyID != 1 {
+		t.Errorf("Ready = %+v, policyID %d", cond, p.Status.PolicyID)
+	}
+
+	// Renamed and then the resource is deleted.
+	_ = fg.Update(context.Background(), policyPath, "1", fortigate.Object{"name": "renamed"})
+	_ = c.Delete(context.Background(), p)
+	reconcileOnce(t, r, "cam1", "al-x")
+	if got := fg.names(policyPath); len(got) != 0 {
+		t.Errorf("left on the FortiGate: %v", got)
+	}
+}
+
+func TestPolicyCopiedOnFortiGate(t *testing.T) {
+	fg := newFakeFG()
+	c := newClient(t, policy("cam1", "al-x"))
+	r := NewPolicyReconciler(c, opts(fg))
+	reconcileOnce(t, r, "cam1", "al-x")
+	fg.put(policyPath, fortigate.Object{"policyid": 9, "name": "copy", "comments": "[k8s:cam1/al-x]"})
+	fg.put(policyPath, fortigate.Object{"policyid": 10, "name": "other", "comments": "[k8s:cam1/al-y]"})
+	fg.takeWrites()
+
+	reconcileOnce(t, r, "cam1", "al-x")
+	p := getPolicy(t, c, "cam1", "al-x")
+	cond := readyOf(t, p.Status.Conditions)
+	if cond.Reason != v1alpha1.ReasonConflict || !strings.Contains(cond.Message, `9 ("copy")`) {
+		t.Errorf("Ready = %+v", cond)
+	}
+	if w := fg.takeWrites(); len(w) != 0 {
+		t.Errorf("writes = %v", w)
+	}
+	_ = c.Delete(context.Background(), p)
+	reconcileOnce(t, r, "cam1", "al-x")
+	if got := fg.names(policyPath); !slices.Equal(got, []string{"other"}) {
+		t.Errorf("left on the FortiGate: %v", got)
+	}
+}
+
 func TestPolicyOrphan(t *testing.T) {
 	fg := newFakeFG()
 	p := policy("cam1", "al-keep")
