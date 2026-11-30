@@ -529,6 +529,37 @@ func TestPolicyUnknownReference(t *testing.T) {
 	}
 }
 
+func TestPolicyDenyLogTraffic(t *testing.T) {
+	for _, tc := range []struct{ action, spec, want string }{
+		{"deny", "", "disable"},
+		{"deny", "utm", "disable"},
+		{"deny", "all", "all"},
+		{"deny", "disable", "disable"},
+		{"accept", "", "utm"},
+		{"accept", "utm", "utm"},
+	} {
+		t.Run(tc.action+"/"+tc.spec, func(t *testing.T) {
+			fg := newFakeFG()
+			p := policy("cam1", "al-x")
+			p.Spec.Action, p.Spec.LogTraffic = tc.action, tc.spec
+			c := newClient(t, p)
+			r := NewPolicyReconciler(c, opts(fg))
+			reconcileOnce(t, r, "cam1", "al-x")
+			if got := fg.get(policyPath, "1")["logtraffic"]; got != tc.want {
+				t.Errorf("logtraffic = %v, want %s", got, tc.want)
+			}
+			if cond := readyOf(t, getPolicy(t, c, "cam1", "al-x").Status.Conditions); cond.Status != metav1.ConditionTrue {
+				t.Errorf("Ready = %+v", cond)
+			}
+			fg.takeWrites()
+			reconcileOnce(t, r, "cam1", "al-x")
+			if w := fg.takeWrites(); len(w) != 0 {
+				t.Errorf("written again: %v", w)
+			}
+		})
+	}
+}
+
 func TestPolicyOrphan(t *testing.T) {
 	fg := newFakeFG()
 	p := policy("cam1", "al-keep")

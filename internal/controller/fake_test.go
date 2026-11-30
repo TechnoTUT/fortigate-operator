@@ -23,6 +23,13 @@ type fakeFG struct {
 	refs map[string]bool
 }
 
+// normalize changes a stored policy the way FortiOS 6.2 does.
+func normalize(path string, o fortigate.Object) {
+	if path == policyPath && o["action"] == "deny" && o["logtraffic"] == "utm" {
+		o["logtraffic"] = "disable"
+	}
+}
+
 func (f *fakeFG) checkRefs(method, path string, body fortigate.Object) error {
 	if f.refs == nil || path != policyPath {
 		return nil
@@ -144,6 +151,7 @@ func (f *fakeFG) Create(_ context.Context, path string, body fortigate.Object) (
 			return "", &fortigate.APIError{Method: "POST", Path: path, StatusCode: 500, Code: -5}
 		}
 	}
+	normalize(path, o)
 	f.tables[path] = append(f.tables[path], o)
 	f.writes = append(f.writes, "create "+path+"/"+mkey)
 	return mkey, nil
@@ -162,6 +170,7 @@ func (f *fakeFG) Update(_ context.Context, path, mkey string, body fortigate.Obj
 	for k, v := range roundTrip(body) {
 		f.tables[path][i][k] = v
 	}
+	normalize(path, f.tables[path][i])
 	f.writes = append(f.writes, "update "+path+"/"+mkey)
 	return nil
 }
