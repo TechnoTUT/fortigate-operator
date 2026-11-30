@@ -88,6 +88,19 @@ func findPolicy(list []fortigate.Object, name string) (policyEntry, bool) {
 	return policyEntry{}, false
 }
 
+// ownedPolicies returns the policies whose marker names obj, in order.
+func ownedPolicies(list []fortigate.Object, obj client.Object) []policyEntry {
+	self := obj.GetNamespace() + "/" + obj.GetName()
+	var out []policyEntry
+	for i, o := range list {
+		if ownerOf(scalarString(o["comments"])) == self {
+			id, _ := strconv.Atoi(scalarString(o["policyid"]))
+			out = append(out, policyEntry{index: i, id: id, obj: o})
+		}
+	}
+	return out
+}
+
 // Reconcile implements reconcile.Reconciler.
 func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	p := &v1alpha1.FirewallPolicy{}
@@ -148,6 +161,13 @@ func (r *PolicyReconciler) sync(ctx context.Context, p *v1alpha1.FirewallPolicy,
 		return fail(err)
 	}
 	cur, found := findPolicy(list, name)
+	if !found {
+		// Renamed on the FortiGate: take the policy with this resource's marker and rename it back.
+		if owned := ownedPolicies(list, p); len(owned) > 0 {
+			cur, found = owned[0], true
+			want["name"] = name
+		}
+	}
 	var actions []string
 	if !found {
 		if r.DryRun {
@@ -228,6 +248,19 @@ func (r *PolicyReconciler) sync(ctx context.Context, p *v1alpha1.FirewallPolicy,
 		ready(metav1.ConditionFalse, v1alpha1.ReasonNotConverged, "the FortiGate stored different values for "+strings.Join(d, ", "))
 		return ctrl.Result{}, nil
 	}
+	// A copy made on the FortiGate carries the marker too. It may have been made on purpose, so it
+	// is reported and not deleted until the resource is deleted.
+	var extra []string
+	for _, o := range ownedPolicies(list, p) {
+		if o.id != cur.id {
+			extra = append(extra, fmt.Sprintf("%d (%q)", o.id, scalarString(o.obj["name"])))
+		}
+	}
+	if len(extra) > 0 {
+		ready(metav1.ConditionFalse, v1alpha1.ReasonConflict,
+			"other policies carry the marker of this resource; delete them or remove the marker from their comments: "+strings.Join(extra, ", "))
+		return ctrl.Result{}, nil
+	}
 	ready(metav1.ConditionTrue, v1alpha1.ReasonSynced, "the FortiGate policy matches the spec")
 	return ctrl.Result{}, nil
 }
@@ -242,21 +275,28 @@ func (r *PolicyReconciler) finalize(ctx context.Context, p *v1alpha1.FirewallPol
 		if err != nil {
 			return err
 		}
-		cur, found := findPolicy(list, name)
-		switch {
-		case !found:
-		case ownership(p, scalarString(cur.obj["comments"])) != "":
-			logger.Info("not deleting a policy that this resource does not own", "name", name, "policyid", cur.id)
-		case r.DryRun:
-			logger.Info("dry run: would delete", "name", name, "policyid", cur.id)
-		default:
+		targets := ownedPolicies(list, p)
+		// The policy with the name of the resource may have no marker yet (adopt annotation).
+		if cur, found := findPolicy(list, name); found && ownerOf(scalarString(cur.obj["comments"])) != p.Namespace+"/"+p.Name {
+			if ownership(p, scalarString(cur.obj["comments"])) == "" {
+				targets = append(targets, cur)
+			} else {
+				logger.Info("not deleting a policy that this resource does not own", "name", name, "policyid", cur.id)
+			}
+		}
+		for _, cur := range targets {
+			curName := scalarString(cur.obj["name"])
+			if r.DryRun {
+				logger.Info("dry run: would delete", "name", curName, "policyid", cur.id)
+				continue
+			}
 			if err := r.FortiGate.Delete(ctx, policyPath, strconv.Itoa(cur.id)); err != nil && !fortigate.IsNotFound(err) {
 				orig := p.DeepCopy()
 				setReady(&p.Status.Conditions, p.Generation, metav1.ConditionFalse, v1alpha1.ReasonDeleteFail, err.Error())
 				_ = r.Status().Patch(ctx, p, client.MergeFrom(orig))
 				return err
 			}
-			logger.Info("deleted", "name", name, "policyid", cur.id)
+			logger.Info("deleted", "name", curName, "policyid", cur.id)
 		}
 	}
 	controllerutil.RemoveFinalizer(p, Finalizer)
