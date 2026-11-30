@@ -94,6 +94,13 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &ae) && ae.StatusCode == http.StatusNotFound
 }
 
+// IsReferenceMissing reports whether a write failed because an object it refers to does not exist.
+// FortiOS answers with error -3 and HTTP 500 (404 means that the entry itself is missing).
+func IsReferenceMissing(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Code == -3 && ae.StatusCode != http.StatusNotFound
+}
+
 // describeCode gives a hint for common FortiOS error codes, which often come without a message.
 func describeCode(code int) string {
 	switch code {

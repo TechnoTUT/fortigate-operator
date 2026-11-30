@@ -77,7 +77,7 @@ cam1        al-cam1-rtmp   al-cam1-rtmp     28   accept   True    Synced   3m
 
 - `spec.name`: name on the FortiGate. Defaults to `metadata.name`. It cannot be changed later. Policy names are limited to 35 characters and address and service names to 79.
 - `spec.deletionPolicy`: `Delete` (default) removes the FortiGate object when the resource is deleted. `Orphan` leaves it.
-- `status.conditions[type=Ready]`: `True` with reason `Synced` when the FortiGate matches the spec. Other reasons are `Conflict`, `FortiGateError`, `InvalidSpec`, `ReferenceNotFound`, `NotConverged`, `DeleteFailed` and `DryRun`. The message gives the details, including the FortiGate error for a rejected write (for example a policy that refers to an address that does not exist).
+- `status.conditions[type=Ready]`: `True` with reason `Synced` when the FortiGate matches the spec. Other reasons are `Conflict`, `FortiGateError`, `InvalidSpec`, `ReferenceNotFound`, `ReferenceNotReady`, `NotConverged`, `DeleteFailed` and `DryRun`. The message gives the details, including the FortiGate error for a rejected write (for example a duplicate name). A policy that refers to a missing object reports `ReferenceNotReady` when that object is a FirewallAddress or FirewallService that is not ready yet, and is reconciled as soon as it is. Otherwise it reports `ReferenceNotFound` and is tried again every minute.
 
 ## How it works
 

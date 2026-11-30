@@ -15,6 +15,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/TechnoTUT/fortigate-operator/api/v1alpha1"
@@ -471,6 +472,60 @@ func TestPolicyCopiedOnFortiGate(t *testing.T) {
 	reconcileOnce(t, r, "cam1", "al-x")
 	if got := fg.names(policyPath); !slices.Equal(got, []string{"other"}) {
 		t.Errorf("left on the FortiGate: %v", got)
+	}
+}
+
+func TestPolicyWaitsForReference(t *testing.T) {
+	fg := newFakeFG()
+	fg.refs = map[string]bool{"VLAN10 subnet": true}
+	a := address("k8s-svc-cr", "10.12.0.1/32")
+	a.Spec.Name = "k8s-svc"
+	other := policy("live", "al-other")
+	other.Spec.DstAddr = []string{"all"}
+	c := newClient(t, policy("cam2", "al-x"), other, a)
+	r := NewPolicyReconciler(c, opts(fg))
+
+	res := reconcileOnce(t, r, "cam2", "al-x") // no error: no backoff
+	if res.RequeueAfter != time.Minute {
+		t.Errorf("RequeueAfter = %v", res.RequeueAfter)
+	}
+	cond := readyOf(t, getPolicy(t, c, "cam2", "al-x").Status.Conditions)
+	if cond.Reason != v1alpha1.ReasonNotReady || !strings.Contains(cond.Message, "cam1/k8s-svc-cr") {
+		t.Errorf("Ready = %+v", cond)
+	}
+
+	// The address becomes ready: the policy that refers to it is enqueued, from another namespace too.
+	var before, after v1alpha1.FirewallAddress
+	key := client.ObjectKeyFromObject(a)
+	_ = c.Get(context.Background(), key, &before)
+	reconcileOnce(t, NewAddressReconciler(c, opts(fg)), "cam1", "k8s-svc-cr")
+	_ = c.Get(context.Background(), key, &after)
+	pred := becameReady()
+	if !pred.Update(event.UpdateEvent{ObjectOld: &before, ObjectNew: &after}) {
+		t.Error("becoming ready must pass the predicate")
+	}
+	if pred.Update(event.UpdateEvent{ObjectOld: &after, ObjectNew: &after}) {
+		t.Error("an unchanged Ready condition must not pass")
+	}
+	want := []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: "cam2", Name: "al-x"}}}
+	if got := r.policiesFor(context.Background(), &after); !slices.Equal(got, want) {
+		t.Errorf("enqueued %v", got)
+	}
+
+	fg.refs["k8s-svc"] = true
+	reconcileOnce(t, r, "cam2", "al-x")
+	if cond := readyOf(t, getPolicy(t, c, "cam2", "al-x").Status.Conditions); cond.Status != metav1.ConditionTrue {
+		t.Errorf("Ready = %+v", cond)
+	}
+}
+
+func TestPolicyUnknownReference(t *testing.T) {
+	fg := newFakeFG()
+	fg.refs = map[string]bool{}
+	c := newClient(t, policy("cam1", "al-x"))
+	reconcileOnce(t, NewPolicyReconciler(c, opts(fg)), "cam1", "al-x")
+	if cond := readyOf(t, getPolicy(t, c, "cam1", "al-x").Status.Conditions); cond.Reason != v1alpha1.ReasonNotFound {
+		t.Errorf("Ready = %+v", cond)
 	}
 }
 
