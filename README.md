@@ -37,7 +37,7 @@ spec:
   action: accept      # default accept
   nat: disable        # default disable
   status: enable      # default enable
-  logtraffic: utm     # default utm
+  logtraffic: utm     # default utm (disable on a deny policy)
   schedule: always    # default always
   comments: cam1 to its RTMP server
   position:
@@ -183,15 +183,15 @@ Checked on the production FortiGate-100D (FortiOS 6.2.16) with a disabled test p
 - A second policy with the same marker, created in the CLI, makes the resource report `Conflict` and is not changed while the resource exists. When the resource was deleted right after the policy had been renamed, the renamed policy and the copy were both deleted (v0.2.0, checked on 2026-11-30).
 - A policy that refers to a missing address or service is rejected with error -3 on `POST` and on `PUT`, and reports `ReferenceNotFound` or `ReferenceNotReady`. It was written within about a second after the FirewallAddress or FirewallService became ready, including a resource in another namespace, and an address taken from a Service that got its load balancer address later (v0.2.0, checked on 2026-11-30 (UTC)).
 - A policy that refers to an address created by hand on the FortiGate was written at the next retry, one minute after the first attempt (v0.2.0, checked on 2026-11-30 (UTC)).
+- A renamed policy was also renamed back by the periodic resync alone, and a policy made with the CLI `clone` command keeps the comment with the marker and has no name (v0.2.0, checked on 2026-11-30 (UTC)).
+- On a `deny` policy FortiOS stores `logtraffic disable` when `utm` is written. The controller therefore writes `disable` for `utm`, which is the default; `all` and `disable` are stored as written.
 - Field names and value formats match those in the API responses (`subnet` as `address mask`, reference lists as `[{"name": ...}]`).
 
 Also covered by unit tests against an in-memory FortiGate: set comparison of reference lists, ownership and adoption, orphaning and dry run.
 
 Not yet checked:
 
-- Whether FortiOS changes `logtraffic` on a `deny` policy (this would show up as `NotConverged`).
 - Whether a copy made in the GUI keeps the comment, and with it the marker.
-- Reverting a rename at the periodic resync. In the check above, an annotation change triggered the reconcile.
 - FortiOS 7.x.
 
 ## Development
