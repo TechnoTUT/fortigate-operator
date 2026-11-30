@@ -179,6 +179,8 @@ Checked on the production FortiGate-100D (FortiOS 6.2.16) with a disabled test p
 - `POST firewall/policy` creates the policy at the end of the list, and `PUT ...?action=move&before=<id>` moves it above the given policy.
 - A change to the spec writes only the changed field (`tcp-portrange`), and a change made on the FortiGate by hand (`subnet`) is reverted.
 - When a policy, its address and its service are deleted together, deleting the address and the service fails with error -23 (still referenced) until the policy is gone, then succeeds on retry. All three were gone within 10 seconds.
+- A policy renamed in the CLI is renamed back with the same policy ID (`PUT` with `name`), and the rest of its configuration is unchanged (v0.2.0, checked on 2026-11-30).
+- A second policy with the same marker, created in the CLI, makes the resource report `Conflict` and is not changed while the resource exists. When the resource was deleted right after the policy had been renamed, the renamed policy and the copy were both deleted (v0.2.0, checked on 2026-11-30).
 - Field names and value formats match those in the API responses (`subnet` as `address mask`, reference lists as `[{"name": ...}]`).
 
 Also covered by unit tests against an in-memory FortiGate: set comparison of reference lists, ownership and adoption, orphaning and dry run.
@@ -186,6 +188,9 @@ Also covered by unit tests against an in-memory FortiGate: set comparison of ref
 Not yet checked:
 
 - Whether FortiOS changes `logtraffic` on a `deny` policy (this would show up as `NotConverged`).
+- Whether a copy made in the GUI keeps the comment, and with it the marker.
+- Reverting a rename at the periodic resync. In the check above, an annotation change triggered the reconcile.
+- The reconcile of a policy when a referenced address or service becomes ready, on a cluster.
 - FortiOS 7.x.
 
 ## Development
