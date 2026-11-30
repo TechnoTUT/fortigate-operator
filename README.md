@@ -93,6 +93,8 @@ cam1        al-cam1-rtmp   al-cam1-rtmp     28   accept   True    Synced   3m
 The controller marks every object it creates by putting `[k8s:<namespace>/<name>]` at the start of the comment field (`comments` for policies, `comment` for addresses and services). Your own comment follows the marker. The marker is on the FortiGate itself, so it survives a rebuild of the cluster: the same manifests take their objects back.
 
 - An existing object with the same name and no marker is never changed or deleted. The resource reports `Conflict`.
+- A policy renamed on the FortiGate is found by its marker and renamed back. Other policies with the same marker, such as a copy made in the GUI, are reported as `Conflict` and deleted together with the resource.
+- An address or service renamed on the FortiGate is not found again: a new object is created and the renamed one stays.
 - To bring an existing object under management, add the annotation `fortigate.technotut.net/adopt: "true"`. The controller then overwrites it with the spec and adds the marker.
 - An object marked by another resource is never taken over, even with the annotation. This catches two namespaces that pick the same FortiGate name.
 
