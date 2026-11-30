@@ -184,7 +184,7 @@ Checked on the production FortiGate-100D (FortiOS 6.2.16) with a disabled test p
 - A policy that refers to a missing address or service is rejected with error -3 on `POST` and on `PUT`, and reports `ReferenceNotFound` or `ReferenceNotReady`. It was written within about a second after the FirewallAddress or FirewallService became ready, including a resource in another namespace, and an address taken from a Service that got its load balancer address later (v0.2.0, checked on 2026-11-30 (UTC)).
 - A policy that refers to an address created by hand on the FortiGate was written at the next retry, one minute after the first attempt (v0.2.0, checked on 2026-11-30 (UTC)).
 - A renamed policy was also renamed back by the periodic resync alone, and a policy made with the CLI `clone` command keeps the comment with the marker and has no name (v0.2.0, checked on 2026-11-30 (UTC)).
-- On a `deny` policy FortiOS stores `logtraffic disable` when `utm` is written. The controller therefore writes `disable` for `utm`, which is the default; `all` and `disable` are stored as written.
+- On a `deny` policy FortiOS stores `logtraffic disable` when `utm` is written. The controller therefore writes `disable` for `utm`, which is the default; `all` and `disable` are stored as written. All four cases (including `logtraffic` not set) were `Synced` and were not written again at the periodic resync (v0.2.1, checked on 2026-11-30 (UTC)).
 - Field names and value formats match those in the API responses (`subnet` as `address mask`, reference lists as `[{"name": ...}]`).
 
 Also covered by unit tests against an in-memory FortiGate: set comparison of reference lists, ownership and adoption, orphaning and dry run.
